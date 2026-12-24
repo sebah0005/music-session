@@ -1,0 +1,4 @@
+const { chromium } = require('playwright'); (async () => { const b = await chromium.launch(), p = await b.newPage();
+const reel = x => `<g transform="translate(${x} 256)"><circle r="62" fill="#f8f1ec"/><circle r="38" fill="#1a1118"/>${[0,60,120,180,240,300].map(a=>`<rect x="-8" y="-62" width="16" height="28" fill="#1a1118" transform="rotate(${a})"/>`).join('')}</g>`;
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#f4583f"/><rect x="72" y="156" width="368" height="200" rx="100" fill="#1a1118"/>${reel(172)}<circle cx="340" cy="256" r="62" fill="#ff4a3d"/><circle cx="340" cy="256" r="62" fill="none" stroke="#f8f1ec" stroke-width="14"/></svg>`;
+for (const s of [180,512]) { await p.setViewportSize({width:s,height:s}); await p.setContent(`<style>body{margin:0}svg{display:block;width:${s}px}</style>${svg}`); await p.screenshot({path:`${__dirname}/../docs/icon-${s}.png`}); } await b.close(); })();
