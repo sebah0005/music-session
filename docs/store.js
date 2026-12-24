@@ -37,7 +37,7 @@ export const FX0 = { pitch: 0, denoise: 0, lowcut: 0, highcut: 0, low: 0, mid: 0
 export const newTrack = n => ({ id: uid(), name: `Pista ${n}`, color: COLORS[(n - 1) % COLORS.length], db: 0, pan: 0, mute: false, solo: false, fx: { ...FX0 }, clips: [] });
 export const newProject = (name, bpm = 100, beats = 4) => ({
   v: 1, id: uid(), name, bpm, beats, color: COLORS[Math.random() * COLORS.length | 0], created: Date.now(), updated: Date.now(),
-  metro: true, metroDb: -6, countIn: 1, hearOthers: true, snap: true, tracks: [], notes: [{ id: uid(), title: 'Letra', text: '' }],
+  metro: true, metroDb: -6, masterDb: 0, countIn: 1, hearOthers: true, snap: true, tracks: [], notes: [{ id: uid(), title: 'Letra', text: '' }],
 });
 function migrate(p) { const d = newProject(p.name); for (const k in d) if (!(k in p)) p[k] = d[k]; for (const t of p.tracks) t.fx = { ...FX0, ...t.fx }; return p; }
 export { migrate };

@@ -1,5 +1,5 @@
 // Motor de audio: reproducir, grabar, efectos, metrónomo y mezcla final.
-import { peaks, toFloat, toInt16, chirp } from './dsp.js';
+import { peaks, toFloat, toInt16, chirp, peakOf } from './dsp.js';
 import { getAudio, saveAudio, songEnd, clipEnd, uid } from './store.js';
 
 export const gainOf = db => db <= -48 ? 0 : 10 ** (db / 20);
@@ -146,7 +146,9 @@ function playClip(c, dest, clip, buf, from, t0) {
   g.gain.linearRampToValueAtTime(0, at + dur);
   s.start(at, clip.offset + skip, dur); return s;
 }
-function master(c, dest) { const inp = c.createGain(), l = c.createDynamicsCompressor(), o = c.createGain(); l.threshold.value = -3; l.knee.value = 0; l.ratio.value = 20; l.attack.value = .002; l.release.value = .12; o.gain.value = .84; inp.connect(l); l.connect(o); o.connect(dest); return { input: inp, out: o }; }
+// Última red: por mucho que se suba el volumen, redondea los picos en vez de cortarlos.
+const safety = Float32Array.from({ length: 4097 }, (_, i) => { const x = i / 2048 - 1, a = Math.abs(x); return Math.sign(x) * (a < .8 ? a : .8 + .17 * Math.tanh((a - .8) / .17)); });
+function master(c, dest) { const inp = c.createGain(), l = c.createDynamicsCompressor(), o = c.createGain(); l.threshold.value = -3; l.knee.value = 0; l.ratio.value = 20; l.attack.value = .002; l.release.value = .12; o.gain.value = .84; const w = c.createWaveShaper(); w.curve = safety; inp.connect(l); l.connect(o); o.connect(w); w.connect(dest); return { input: inp, out: o }; }
 
 // ---------- transporte ----------
 let play = null, gen = 0;
@@ -176,11 +178,11 @@ export async function start(p, from, { rec = null, onEnd } = {}) {
   if (rec && !mic) throw Error('micrófono');
   const [bufs] = await Promise.all([prepareAll(p), running()]); if (g !== gen) return false;
   const s = { p, from, rec, tracks: new Map(), sources: [], lead: rec && p.countIn ? p.countIn * p.beats * 60 / p.bpm : 0 };
-  s.bus = ctx.createGain(); const m = master(ctx, s.bus); s.master = m; s.bus.connect(ctx.destination);
+  s.bus = ctx.createGain(); const m = master(ctx, s.bus); s.music = ctx.createGain(); s.music.gain.value = gainOf(p.masterDb); s.music.connect(m.input); s.bus.connect(ctx.destination);
   s.metro = ctx.createGain(); s.metro.gain.value = p.metro ? gainOf(p.metroDb) : 0; s.metro.connect(m.input);
   s.countBus = ctx.createGain(); s.countBus.gain.value = gainOf(p.metroDb); s.countBus.connect(m.input);
   for (const t of p.tracks) {
-    const n = buildTrack(ctx, p, t, m.input); n.meter = ctx.createAnalyser(); n.meter.fftSize = 1024; n.gain.connect(n.meter); s.tracks.set(t.id, n); n.gain.gain.value = level(s, p, t);
+    const n = buildTrack(ctx, p, t, s.music); n.meter = ctx.createAnalyser(); n.meter.fftSize = 1024; n.gain.connect(n.meter); s.tracks.set(t.id, n); n.gain.gain.value = level(s, p, t);
   }
   s.t0 = ctx.currentTime + .12 + s.lead; play = s;
   for (const t of p.tracks) if (t.id !== rec) for (const c of t.clips) { const x = playClip(ctx, s.tracks.get(t.id).input, c, bufs.get(keyOf(c.audioId, t.fx)), from, s.t0 - lag(t.fx)); if (x) s.sources.push(x); }
@@ -199,7 +201,7 @@ export function stop() {
 /** Volumen, paneo, silencio y efectos mientras suena. */
 export function refresh(p) {
   const s = play; if (!s) return; const t = ctx.currentTime;
-  s.metro.gain.setTargetAtTime(p.metro ? gainOf(p.metroDb) : 0, t, .01); s.countBus.gain.setTargetAtTime(gainOf(p.metroDb), t, .01);
+  s.metro.gain.setTargetAtTime(p.metro ? gainOf(p.metroDb) : 0, t, .01); s.countBus.gain.setTargetAtTime(gainOf(p.metroDb), t, .01); s.music.gain.setTargetAtTime(gainOf(p.masterDb), t, .015);
   for (const x of p.tracks) { const n = s.tracks.get(x.id); if (!n) continue; n.gain.gain.setTargetAtTime(level(s, p, x), t, .015); n.pan.pan.setTargetAtTime(x.pan / 100, t, .015); n.setFx(x.fx, p); }
 }
 const mbuf = new Float32Array(1024);
@@ -266,9 +268,21 @@ export async function importFile(file, projectId) {
 }
 export async function mixdown(p, only = null) {
   const q = only ? { ...p, tracks: p.tracks.filter(t => t.id === only).map(t => ({ ...t, mute: false, solo: false })) } : p;
-  const bufs = await prepareAllKeep(q), sr = 44100, end = songEnd(q) + tailOf(q), c = new OfflineAudioContext(2, Math.ceil(end * sr), sr), m = master(c, c.destination);
-  for (const t of q.tracks) if (audible(q, t)) { const n = buildTrack(c, q, t, m.input); n.gain.gain.value = gainOf(t.db); for (const k of t.clips) playClip(c, n.input, k, bufs.get(keyOf(k.audioId, t.fx)), 0, .012 - lag(t.fx)); }
+  const bufs = await prepareAllKeep(q), sr = 44100, end = songEnd(q) + tailOf(q), c = new OfflineAudioContext(2, Math.ceil(end * sr), sr), m = master(c, c.destination), mus = c.createGain(); mus.gain.value = gainOf(p.masterDb); mus.connect(m.input);
+  for (const t of q.tracks) if (audible(q, t)) { const n = buildTrack(c, q, t, mus); n.gain.gain.value = gainOf(t.db); for (const k of t.clips) playClip(c, n.input, k, bufs.get(keyOf(k.audioId, t.fx)), 0, .012 - lag(t.fx)); }
   const b = await c.startRendering(); return { sr, chs: [b.getChannelData(0), b.getChannelData(1)] };
 }
 async function prepareAllKeep(p) { const o = new Map(); for (const t of p.tracks) for (const c of t.clips) o.set(keyOf(c.audioId, t.fx), await prepare(c.audioId, t.fx)); return o; }
+/** Volumen automático: sube cada grabación antes de los efectos y luego la pista ya procesada, hasta un nivel fuerte sin saturar. */
+export async function autoLevel(p, id) {
+  const q = structuredClone(p), t = q.tracks.find(x => x.id === id), goal = -4, dbOf = v => 20 * Math.log10(v), half = v => Math.round(v * 2) / 2, bufs = await prepareAllKeep({ tracks: [t] }), top = {};
+  if (!t.clips.length) return null;
+  for (const c of t.clips) { const b = bufs.get(keyOf(c.audioId, t.fx)), sr = b.sampleRate, chs = Array.from({ length: b.numberOfChannels }, (_, i) => b.getChannelData(i)); top[c.audioId] = Math.max(top[c.audioId] || 0, peakOf(chs, Math.round(c.offset * sr), Math.min(b.length, Math.round((c.offset + c.dur) * sr)))); }
+  if (!Object.values(top).some(v => v > .0015)) return null;
+  for (const c of t.clips) if (top[c.audioId] > .0015) c.db = half(Math.max(-24, Math.min(36, goal - dbOf(top[c.audioId]))));
+  const sr = 44100, o = new OfflineAudioContext(2, Math.ceil((songEnd({ tracks: [t] }) + .1) * sr), sr), n = buildTrack(o, q, { ...t, pan: 0 }, o.destination);
+  for (const c of t.clips) playClip(o, n.input, c, bufs.get(keyOf(c.audioId, t.fx)), 0, .012 - lag(t.fx));
+  const r = await o.startRendering(), pk = peakOf([r.getChannelData(0), r.getChannelData(1)]);
+  return { db: pk > .0005 ? half(Math.max(-12, Math.min(30, goal - dbOf(pk)))) : t.db, clips: Object.fromEntries(t.clips.map(c => [c.id, c.db])) };
+}
 export const mp3 = ({ sr, chs }) => call('mp3', { sr, chs });

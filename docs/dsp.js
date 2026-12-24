@@ -115,7 +115,7 @@ export function denoise(chs, amount) {
   if (!amount) return chs;
   const N = 2048, H = 512, half = N / 2 + 1, F = fft(N), w = hann(N), len = chs[0].length;
   const floor = 1 - amount * .95, over = 1 + 1.6 * amount;
-  return chs.map(x => {
+  const out = chs.map(x => {
     const frames = Math.ceil((len + N) / H) + 1, re = new Float64Array(N), im = new Float64Array(N);
     const load = f => { const at = f * H - N / 2 - H; for (let i = 0; i < N; i++) { const p = at + i; re[i] = p >= 0 && p < len ? x[p] * w[i] : 0; im[i] = 0; } F(re, im, false); return at; };
     const picks = [], every = Math.max(1, Math.floor(frames / 500));
@@ -147,6 +147,22 @@ export function denoise(chs, amount) {
     }
     return out;
   });
+  // Al quitar ruido se pierde nivel: se devuelve comparando los momentos fuertes de antes y después.
+  const g = Math.max(1, Math.min(4, loud(chs) / (loud(out) + 1e-9)));
+  if (g > 1.01) for (const c of out) for (let i = 0; i < len; i++) c[i] *= g;
+  return out;
+}
+const loud = chs => {
+  const n = 2400, v = [];
+  for (let i = 0; i + n <= chs[0].length; i += n) { let s = 0; for (const c of chs) for (let j = i; j < i + n; j += 3) s += c[j] * c[j]; v.push(s); }
+  return v.length ? Math.sqrt(v.sort((a, b) => a - b)[Math.floor(v.length * .95)] / (n / 3 * chs.length)) : 0;
+};
+/** Pico sin contar los chasquidos sueltos (el 0,05 % más alto). */
+export function peakOf(chs, a = 0, b = chs[0].length) {
+  const h = new Uint32Array(4096); let n = 0;
+  for (const c of chs) for (let i = a; i < b; i += 2) { h[Math.min(4095, Math.abs(c[i]) * 1024 | 0)]++; n++; }
+  let left = n * .0005; for (let i = 4095; i > 0; i--) { left -= h[i]; if (left < 0) return (i + 1) / 1024; }
+  return 0;
 }
 
 /** Chasquido de la calibración y búsqueda de cuánto tarda en volver por el micrófono. */

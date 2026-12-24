@@ -31,3 +31,7 @@ test('wav y zip van y vuelven', async () => {
   const a = Int16Array.from([1, -2, 32767, -32768]), w = wav([a, a], 48000), z = await unzip(new Uint8Array(await zip([{ name: 'año.wav', data: w }, { name: 'p.json', data: new TextEncoder().encode('{}') }]).arrayBuffer()));
   const r = readWav(z['año.wav']); assert.deepEqual([...r.chs[1]], [...a]); assert.equal(r.sr, 48000); assert.equal(new TextDecoder().decode(z['p.json']), '{}');
 });
+test('al quitar ruido no baja el volumen de lo que suena', () => {
+  let s = 1; const rnd = () => ((s = s * 16807 % 2147483647) / 2147483647 - .5) * .08;
+  const x = new Float32Array(sr * 6).map((_, i) => rnd() + (i > sr && Math.floor(i / sr * 2) % 2 ? .05 * Math.sin(2 * Math.PI * 300 * i / sr) : 0)), [y] = denoise([x], .7), g = rms(y, sr * 2.6, sr * 2.9) / rms(x, sr * 2.6, sr * 2.9); assert.ok(g > .85, g);
+});
